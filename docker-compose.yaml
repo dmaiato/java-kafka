@@ -1,0 +1,99 @@
+version: '3.8'
+
+# ============================================================
+# Kafka Error Handling Demo — Docker Compose
+# ============================================================
+# Uses Confluent's official cp-kafka image (KRaft mode — no Zookeeper)
+#
+# Runs:
+#   - Kafka       → localhost:9092  (your Spring Boot app connects here)
+#   - Kafka UI    → http://localhost:8080  (browse topics & messages)
+#
+# Usage:
+#   docker compose up -d
+#   docker compose down          (stop)
+#   docker compose down -v       (stop + delete all data)
+# ============================================================
+
+services:
+
+  # ----------------------------------------------------------
+  # Kafka — Confluent cp-kafka (KRaft mode, no Zookeeper)
+  # ----------------------------------------------------------
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: kafka
+    ports:
+      - "9092:9092"     # EXTERNAL listener → your Spring Boot app on the host
+      - "9101:9101"     # JMX port (optional, for monitoring tools)
+    environment:
+      # ── KRaft identity ────────────────────────────────────
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller          # Single node: acts as both broker and controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093  # Only voter is itself (broker id 1, internal port 29093)
+
+      # ── Listeners ─────────────────────────────────────────
+      # Confluent cp-kafka uses KAFKA_* (not KAFKA_CFG_*) prefix.
+      #
+      # Three listeners are defined:
+      #   PLAINTEXT      → internal Docker network (container-to-container, e.g., Kafka UI)
+      #   PLAINTEXT_HOST → external host access (your Spring Boot app on localhost:9092)
+      #   CONTROLLER     → KRaft internal controller protocol, never used by clients
+      KAFKA_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://0.0.0.0:9092,CONTROLLER://kafka:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT        # Brokers talk to each other via PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER        # KRaft uses the CONTROLLER listener
+
+      # --- Topic defaults ---
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"            # Spring's @Bean NewTopic will also create them
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1                # Single broker — must be 1
+      KAFKA_NUM_PARTITIONS: 3                            # Default partitions for auto-created topics
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1          # Internal __consumer_offsets topic
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1  # Required if using Kafka transactions
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+      # --- Log / Retention ---
+      KAFKA_LOG_RETENTION_HOURS: 168                     # Retain messages for 7 days
+      KAFKA_LOG_RETENTION_BYTES: -1                      # No byte-size limit per partition
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824                # Roll a new segment file every 1 GB
+
+      # --- JMX (optional monitoring) ---
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+
+      # --- KRaft cluster ID ---
+      # A fixed base64-encoded UUID. Required by cp-kafka in KRaft mode.
+      # You can generate a new one with: kafka-storage random-uuid
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+
+    volumes:
+      - kafka_data:/var/lib/kafka/data   # Confluent stores data here (differs from bitnami)
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ----------------------------------------------------------
+  # Kafka UI — browse topics, messages, consumer group lag
+  # Open: http://localhost:8080
+  # ----------------------------------------------------------
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local-demo
+      # Uses the INTERNAL Docker listener (kafka:29092), NOT localhost:9092
+      # because kafka-ui runs inside Docker and can reach kafka by service name
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+volumes:
+  kafka_data:
+    driver: local
